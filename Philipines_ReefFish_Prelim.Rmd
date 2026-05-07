@@ -1,0 +1,146 @@
+---
+title: "Philippines Reef Fish Preliminary Analysis"
+output: html_notebook
+---
+Question: 
+How does the composition of primary functional groups of reef fish communities in the Philippines vary across years?
+Response: Primary functional groups
+Predictor: Year
+H0: Functional group composition does not vary across years
+
+Please be sure to install any packages that you have not previously downloaded before loading the packages
+```{r Load Required Packages}
+library("vegan")
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(car)
+library(corrr)
+library(FactoMineR)
+library(factoextra)
+```
+
+Now you will load in the data. Here we have two data sets:
+(1) example-data.csv -> this CSV file contains 14,020 reef fish observation collected across multiple sites in the Philippines, including spatial (country, location, site, longitude, latitude, and depth), temporal (year, month, and day), taxonominc (family, genus, species, and binomial), abundance (number and length) variables at the indivdual transect level
+
+(2)fishlw_2019.csv -> this CSV file contains species-level functions and ecological attributes for reef fishes, including trophic level, body size, vulnerability, and functional group assignments (primary and secondary) that are used to link species ID to ecosystem functions. 
+
+```{r Load Data}
+fish_data<-read.csv("example-data.csv") #Load in the fish data and save as a variable 
+fish_data #Print data
+
+#Read trait data with corrected encoding due to a UTF-8 warning. Use Latin-1 
+trait_data<-read.csv("fishlw_2019.csv", fileEncoding = "latin1") #Load in the trait data and save as a variable
+trait_data #Print data
+```
+
+Now that the data is loaded in, we will run initial summary statistics to assess data structure, distribution, and potential data quality issues
+
+```{r Summary Statsistics}
+#Structure of data
+str(fish_data)
+str(trait_data)
+
+#Basic summaries
+summary(fish_data)
+summary(trait_data)
+
+#Check missing values
+colSums(is.na(fish_data))
+colSums(is.na(trait_data))
+```
+
+Since this analysis is focused on the primary functional groups and the secondary functional group contains high levels of missing values (~78%), it will be excluded.
+The datasets will be merged using the "Binomial" column. This will join the species-level trait data to the individual fish observations based on the shared binomial names.
+
+```{r Merging Datasets}
+intersect(fish_data$Binomial, trait_data$Binomial) #Check overlap of species between datasets before merging 
+fish_merge<-merge(fish_data,trait_data,by="Binomial", all.x=TRUE) 
+sum(is.na(fish_merge$Primary_functional_group)) #Confirm that the traits were assigned successfully after the merge
+
+#brief summary to double check that everything merged successfully
+summary(fish_merge)
+colSums(is.na(fish_merge))
+```
+
+To visualize the data we will be using gglpot to create both a boxplot and stacked bar graph
+```{r Summary ggplots}
+
+table(fish_merge$Primary_functional_group) # to see the abudance in each primary functional group
+
+ggplot(fish_merge,aes(x = Year, y = Primary_functional_group))+
+    geom_boxplot()+xlab("Year")+ylab("Abundance")+
+    theme(
+
+    panel.background = element_blank(),                                                    # Remove background panel
+
+    panel.grid = element_blank(),                                                          # Remove grid lines
+
+    axis.line = element_line(color = "black"),                                             # Add black axis lines
+
+    legend.position = "right",                                                             # Place legend on the right
+
+    axis.text.x = element_text(angle = 45, hjust = 1)                                      # Rotate x-axis labels for readability
+
+  ) 
+
+theme_set(theme(panel.background = element_blank(),panel.grid = element_blank(),axis.line=element_line("black"))) #setting the theme for ggplot so you will not have to inputting this
+
+ggplot(fish_merge,aes(x = as.factor(Year), fill = Primary_functional_group))+geom_bar(position="fill")+xlab("Year")+ylab("Abundance")
+
+```
+
+Please note that there is a data gap between the years 2019 and 2023.
+The most abundant primary functional group is micro-invertivores and the least abundant functional group are the pisiovores.
+
+Next you will do a PCA to visualize the multivariate difference in reef fish functional group composition across years. 
+
+```{r Creating PCAs and Plotting Them}
+# compress and convert from long format to wide format
+pca_wide<-fish_merge %>% group_by(Year,Primary_functional_group) %>% summarise(count=n(), .groups = "drop") %>% pivot_wider(names_from = Primary_functional_group, values_from = count, values_fill = 0)
+pca_wide #print data
+ 
+#remove categorical grouping column (year)
+pca_dataframe<-pca_wide %>% select(-Year)
+ 
+# Run PCA
+pca_results <- prcomp(pca_dataframe, scale. = TRUE)
+pca_results
+summary(pca_results)
+ 
+# Score PCA
+pca_scores <- data.frame(pca_results$x, Year = pca_wide$Year) #clean the PCA in order to plot it
+
+#Plot out PCA
+functionalgroups_year<- ggplot(pca_scores,aes(x=PC1,y=PC2,label=Year))+geom_point(size=3)+geom_text(vjust=-0.5)+xlab("PC1 (44.1%)")+ylab("PC2 (41.9%)")
+functionalgroups_year
+
+ggsave("Overall_FunctionalGroup_Year.tiff",functionalgroups_year,dpi = 350) #save to image
+
+#PCA with traits
+loadings_df <- as.data.frame(pca_results$rotation[, 1:2] * pca_results$sdev[1:2])
+
+# Add variable names
+loadings_df$var <- rownames(loadings_df)
+
+# Plot PCA with traits
+ggplot(pca_scores, aes(x = PC1, y = PC2, label = Year)) +
+    geom_point(size = 3) + geom_text(vjust = -0.5) + xlab("PC1") +  ylab("PC2") +
+    geom_segment(data = loadings_df, inherit.aes = FALSE,  aes(x = 0, y = 0, xend = PC1, yend = PC2), 
+    arrow = arrow(length=unit(0.2,"cm")), color = "black") + geom_text(data = loadings_df,
+    inherit.aes = FALSE, aes(x = PC1, y = PC2, label = var), color = "purple",nudge_y = 0.05)
+
+
+#plot just the traits
+individual_functions<- ggplot() +  geom_segment(data = loadings_df, aes(x = 0, y = 0, xend = PC1, yend = PC2),
+    arrow = arrow(length = unit(0.2, "cm")), color = "black") + geom_text( data = loadings_df,
+    aes(x = PC1, y = PC2, label = var), color = "purple", nudge_y = 0.05 ) +  xlab("PC1") +
+    ylab("PC2") +  theme(panel.background = element_blank(),panel.grid = element_blank(),axis.line = element_line(color = "black"))
+
+individual_functions
+ggsave("Individual_FunctionalGroups.tiff",individual_functions,dpi = 350) #save to image
+
+```
+For the first PCA, each of the points represent the overall community composition for that given year. Based on this PCA, this suggests that reef fish communities differ in their overall primary functional group composition across years (2019, 2023, 2024, and 2025). In 2023, the community composition appears to be distinctly different from the other three years. While 2024 and 2025 overall community compositions are more similarly related than the other years. 
+
+The second PCA shows how the individual primary functional groups (i.e., scrapers, detritivores, etc.) contribute to the variations within the reef fish community structure. Along PC1 phytoplanktivores, corallivores, zooplanktivores, and piscivores are clustered together, while on the other side excavators, scrapers, macro-invertivores, and spongivores cluster together. This suggested that there could be a functional gradient between groups that rely on water column or coral feeding strategies to those groups that have a more benthic-associated feeding strategy. Along PC2, browsers show a strong separation from the other functional groups, suggesting that browsers could contribute to the overall variation within the community functional composition. 
